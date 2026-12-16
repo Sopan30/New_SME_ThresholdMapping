@@ -68,7 +68,6 @@ class UnitConverter:
     }
     DP_UOMS = {"PSID", "DLTPSI", "KPAD", "KPA(D)", "INCHES_H2O", "INH2O", "IN_H2O", "MMH2O", "MM_H2O"}
     DP_KEYWORDS = ("_DP", "DP_", "FILTER DP", "FLTR_DP", "FILT_DP", "FLT_AIR", "DIFF", "SCAVENGE", "STR_DP")
-    _SPACE_RE = re.compile(r"\s+")
 
     @staticmethod
     def clean_num(val: Optional[float], decimals: int = 3) -> Union[int, float]:
@@ -77,9 +76,9 @@ class UnitConverter:
         res = round(float(val), decimals)
         return int(res) if res.is_integer() else res
 
-    @classmethod
-    def norm_uom(cls, u: str) -> str:
-        return cls._SPACE_RE.sub(" ", str(u).strip().lower())
+    @staticmethod
+    def norm_uom(u: str) -> str:
+        return re.sub(r"\s+", " ", str(u).strip().lower())
 
     @classmethod
     def is_dp_context(cls, attr: str, sme_attr: str = "", sheet: str = "", uom_str: str = "") -> bool:
@@ -181,7 +180,7 @@ class SMETagMaster:
     }
 
     def __init__(self, std_path: Union[str, Path], sme_sheet_name: str = "SME"):
-        self.sheets = pd.read_excel(std_path, sheet_name=None, engine="openpyxl")
+        self.sheets = pd.read_excel(std_path, sheet_name=None)
         self.sme_sheet_name = sme_sheet_name
         self.sme_df: pd.DataFrame = pd.DataFrame()
         self.tag_lookup: Dict[Tuple[str, str], List[dict]] = {}
@@ -269,36 +268,39 @@ class LimitPipeline:
         elif u_y in df.columns and self.unit_col not in df.columns:
             df[self.unit_col] = df[u_y]
 
-    def _resolve_tuple(self, attr: str, tgt_uom: str, row_sheet: str) -> Tuple[float, float, float, float, str]:
-        """Computes limits once per unique (attr, tgt_uom, row_sheet) combination."""
-        if not attr or not tgt_uom or tgt_uom.lower() in ("nan", "none", ""):
-            return (np.nan, np.nan, np.nan, np.nan, "Missing Attribute or Unit")
-
+    def _compute_row(self, row: pd.Series) -> pd.Series:
+        attr = str(row.get(self.attr_col, "")).strip()
+        tgt_uom = str(row.get(self.unit_col, "")).strip()
+        row_sheet = str(row.get("source_sheet", "")).strip()
         tgt_dim = UnitConverter.get_uom_dim(tgt_uom)
-        vals, notes = {}, []
 
+        out = {col: row.get(col, np.nan) for col in SMETagMaster.LIMIT_COLS}
+        out["Limit_Status"] = ""
+
+        if not attr or not tgt_uom or tgt_uom.lower() in ("nan", "none", ""):
+            out["Limit_Status"] = "Missing Attribute or Unit"
+            return pd.Series(out)
+
+        notes = []
         for prop in SMETagMaster.LIMIT_COLS:
             candidates = self.master.tag_lookup.get((attr, prop), [])
             if not candidates:
-                vals[prop] = np.nan
                 continue
             sheet_matches = [c for c in candidates if c["sheet"] == row_sheet] or candidates
             chosen = next((c for c in sheet_matches if UnitConverter.get_uom_dim(c["uom"]) == tgt_dim), sheet_matches[0])
             try:
-                vals[prop] = UnitConverter.convert(attr, prop, chosen["val"], chosen["uom"], tgt_uom, chosen["attr"], chosen["sheet"])
+                out[prop] = UnitConverter.convert(attr, prop, chosen["val"], chosen["uom"], tgt_uom, chosen["attr"], chosen["sheet"])
             except ValueError:
                 if self.fallback_raw:
-                    vals[prop] = UnitConverter.clean_num(chosen["val"], 3)
+                    out[prop] = UnitConverter.clean_num(chosen["val"], 3)
                     notes.append(f"Raw SME ({chosen['uom']}) used")
-                else:
-                    vals[prop] = np.nan
 
-        status = "; ".join(dict.fromkeys(notes)) if notes else "OK"
-        return (vals["RangeLow"], vals["ThresholdLowLimit"], vals["ThresholdHighLimit"], vals["RangeHigh"], status)
+        out["Limit_Status"] = "; ".join(dict.fromkeys(notes)) if notes else "OK"
+        return pd.Series(out)
 
-    def run(self, dc_bytes: bytes, combine_bytes: bytes) -> pd.DataFrame:
-        dc_tag = pd.read_excel(io.BytesIO(dc_bytes), engine="openpyxl")
-        xom_tag = pd.read_excel(io.BytesIO(combine_bytes), engine="openpyxl")
+    def run(self, dc_source, combine_source) -> pd.DataFrame:
+        dc_tag = pd.read_excel(dc_source)
+        xom_tag = pd.read_excel(combine_source)
         dc_tag = dc_tag[dc_tag["Read Data Source"] == "Data Concentrator"].copy()
 
         for df, col in [(xom_tag, "TagName"), (dc_tag, "Tag Name"), (dc_tag, self.attr_col), (xom_tag, self.attr_col)]:
@@ -315,25 +317,7 @@ class LimitPipeline:
             if col not in df.columns:
                 df[col] = np.nan
 
-        # Fast unique-key memoization instead of slow df.apply(..., axis=1)
-        attrs = df[self.attr_col].fillna("").astype(str).str.strip().tolist()
-        uoms = df[self.unit_col].fillna("").astype(str).str.strip().tolist() if self.unit_col in df.columns else [""] * len(df)
-        sheets = df["source_sheet"].fillna("").astype(str).str.strip().tolist() if "source_sheet" in df.columns else [""] * len(df)
-
-        cache: Dict[Tuple[str, str, str], Tuple[float, float, float, float, str]] = {}
-        results = []
-        for key in zip(attrs, uoms, sheets):
-            res = cache.get(key)
-            if res is None:
-                res = self._resolve_tuple(*key)
-                cache[key] = res
-            results.append(res)
-
-        res_arr = np.array(results, dtype=object)
-        for idx, col in enumerate(SMETagMaster.LIMIT_COLS):
-            computed = pd.to_numeric(res_arr[:, idx], errors="coerce")
-            df[col] = np.where(pd.notna(computed), computed, df[col])
-        df["Limit_Status"] = res_arr[:, 4]
+        df[[*SMETagMaster.LIMIT_COLS, "Limit_Status"]] = df.apply(self._compute_row, axis=1)
         return df
 
 
@@ -342,36 +326,23 @@ def get_master() -> SMETagMaster:
     return SMETagMaster(Path(__file__).parent / "TH_Ranges_StandatdAttUom.xlsx")
 
 
-@st.cache_data(show_spinner=False)
-def process_files(dc_bytes: bytes, combine_bytes: bytes) -> Tuple[pd.DataFrame, bytes]:
-    out_df = LimitPipeline(get_master()).run(dc_bytes, combine_bytes)
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-        out_df.to_excel(writer, index=False, sheet_name="Limits")
-    return out_df, buf.getvalue()
-
-
-st.set_page_config(page_title="EMPS DCS Limits Generator", layout="wide")
-st.title("EMPS DCS Limits Generator")
+st.set_page_config(page_title="Combine Threshold Generator", layout="wide")
+st.title("Combine Threshold Generator")
 
 c1, c2 = st.columns(2)
 dc_up = c1.file_uploader("Upload DC Tags Excel", type=["xlsx"])
 comb_up = c2.file_uploader("Upload Combined EMPS Output Excel", type=["xlsx"])
 
 if dc_up and comb_up and st.button("Generate Limits", type="primary"):
-    with st.spinner("Processing..."):
-        out_df, excel_bytes = process_files(dc_up.getvalue(), comb_up.getvalue())
-        st.session_state["out_df"] = out_df
-        st.session_state["excel_bytes"] = excel_bytes
-        st.session_state["out_name"] = f"Updated_{comb_up.name}"
-
-if "out_df" in st.session_state:
-    out_df = st.session_state["out_df"]
-    st.success(f"Done! {len(out_df):,} rows generated.")
-    st.dataframe(out_df[["TagName", "Attribute Name (Read-only)", "Unit", *SMETagMaster.LIMIT_COLS, "Limit_Status"]].head(20))
-    st.download_button(
-        "Download Updated Excel",
-        data=st.session_state["excel_bytes"],
-        file_name=st.session_state["out_name"],
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
+    with st.spinner("Merging files and converting SME limits..."):
+        out_df = LimitPipeline(get_master()).run(dc_up, comb_up)
+        buf = io.BytesIO()
+        out_df.to_excel(buf, index=False)
+        st.success(f"Done! {len(out_df):,} rows generated.")
+        st.dataframe(out_df[["TagName", "Attribute Name (Read-only)", "Unit", *SMETagMaster.LIMIT_COLS, "Limit_Status"]].head(20))
+        st.download_button(
+            "Download Updated Excel",
+            data=buf.getvalue(),
+            file_name=f"Updated_{comb_up.name}",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
