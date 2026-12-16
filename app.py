@@ -326,8 +326,8 @@ def get_master() -> SMETagMaster:
     return SMETagMaster(Path(__file__).parent / "TH_Ranges_StandatdAttUom.xlsx")
 
 
-st.set_page_config(page_title="EMPS DCS Limits Generator", layout="wide")
-st.title("EMPS DCS Limits Generator")
+st.set_page_config(page_title="Combine Threshold Generator", layout="wide")
+st.title("Combine Threshold Generator")
 
 c1, c2 = st.columns(2)
 dc_up = c1.file_uploader("Upload DC Tags Excel", type=["xlsx"])
