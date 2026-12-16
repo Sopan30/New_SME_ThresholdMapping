@@ -339,7 +339,7 @@ if dc_up and comb_up and st.button("Generate Limits", type="primary"):
         buf = io.BytesIO()
         out_df.to_excel(buf, index=False)
         st.success(f"Done! {len(out_df):,} rows generated.")
-        st.dataframe(out_df[["TagName", "Attribute Name (Read-only)", "Unit", *SMETagMaster.LIMIT_COLS, "Limit_Status"]].head(20))
+        st.dataframe(out_df[["TagName", "Attribute Name (Read-only)", "Unit", *SMETagMaster.LIMIT_COLS, "Limit_Status"]])
         st.download_button(
             "Download Updated Excel",
             data=buf.getvalue(),
