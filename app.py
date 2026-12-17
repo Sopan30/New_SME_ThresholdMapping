@@ -1,167 +1,351 @@
-import io, re
-from functools import lru_cache
+import io
+import re
 from pathlib import Path
-import numpy as np, pandas as pd, streamlit as st
+from typing import Dict, List, Optional, Tuple, Union
+import numpy as np
+import pandas as pd
+import streamlit as st
+
 
 class UnitConverter:
-    ATM = {"psi": 14.7, "kpa": 101.3, "kgcm2": 1.033, "bar": 1.01325}
-    S_KG = {"kgcm2": 1.0, "bar": 0.980665, "psi": 14.2233, "kpa": 98.0665, "mpa": 0.0980665, "mbar": 980.665, "inh2o": 393.7008, "mmh2o": 10000.0}
-    S_BAR = {"bar": 1.0, "mbar": 1000.0, "kpa": 100.0, "mpa": 0.1, "psi": 14.5038, "kgcm2": 1.019716, "inh2o": 401.463, "mmh2o": 10197.16}
-    LEN_MM = dict.fromkeys(["mm", "millimeter", "millimetre", "millimeters", "millimetres"], 1.0) | dict.fromkeys(["micron", "microns", "micrometer", "micrometers", "micrometre", "um", "µm"], 0.001) | dict.fromkeys(["mils", "mil", "mil_pp", "mils_pp", "mil pp", "mils pp"], 0.0254)
-    VEL_MMS = dict.fromkeys(["mm/s", "mm/sec", "millimetres/second", "millimeters/second", "millimetres_per_second", "millimeters_per_second", "mm_per_s"], 1.0) | dict.fromkeys(["in/s", "in/sec", "ips", "inches/second", "inch/second", "inches_per_second", "inch_per_second", "in_per_s"], 25.4)
-    ACC_G = dict.fromkeys(["g", "g's", "gs", "g-force", "gravity"], 1.0) | dict.fromkeys(["m/s2", "m/s^2", "m/s²", "m/sec2", "m/sec^2", "meters/second^2", "metres/second^2", "meters_per_second^2", "metres_per_second^2"], 1/9.80665) | dict.fromkeys(["mm/s2", "mm/s^2", "mm/s²", "mm_per_s2"], 1/9806.65)
-    TC, TF, TK = {"deg c", "degc", "deg_c", "c", "°c", "celsius"}, {"deg f", "degf", "deg_f", "f", "°f", "fahrenheit"}, {"k", "kelvin"}
-    PMAP = {
-        **{k: ("psi", "gauge") for k in ("psig", "psi(g)", "psi_g")}, **{k: ("kpa", "gauge") for k in ("kpag", "kpa(g)", "kilopascal(g)")},
-        **{k: ("kgcm2", "gauge") for k in ("kg/cm2(g)", "kgcm2(g)", "kg/cm2g")}, **{k: ("bar", "gauge") for k in ("barg", "bar(g)")},
-        **{k: ("psi", "abs") for k in ("psia", "psi(a)", "pounds/square_inch_(absolute)", "pounds/square_inch_absolute", "pounds_force_per_squareinch_(absolute)")},
-        **{k: ("kpa", "abs") for k in ("kpaa", "kpa(a)", "kpaabs", "kilopascal(a)")}, **{k: ("kgcm2", "abs") for k in ("kg/cm2(a)", "kgcm2(a)")},
-        **{k: ("bar", "abs") for k in ("bar", "bara", "bar(a)")},
-        **{k: ("psi", "neutral") for k in ("psi", "psid", "dltpsi", "pounds/square_inch", "pounds_force_per_squareinch", "pounds_force_per_square_inch", "lbf/in²", "lbf/in2")},
-        **{k: ("kpa", "neutral") for k in ("kpa", "kpad", "kpa(d)", "kilopascal", "kilopascals")}, **{k: ("mpa", "neutral") for k in ("megapascal", "megapascals", "mpa")},
-        **{k: ("kgcm2", "neutral") for k in ("kg/cm2", "kgcm2", "kg/cm²")}, **{k: ("mbar", "neutral") for k in ("mbar", "millibar")},
-        **{k: ("inh2o", "neutral") for k in ("inches_h2o", "inh2o", "in_h2o")}, **{k: ("mmh2o", "neutral") for k in ("mmh2o", "mm_h2o")},
+    ATM_OFFSET = {"psi": 14.7, "kpa": 101.3, "kgcm2": 1.033, "bar": 1.01325}
+    SCALE_FROM_KGCM2 = {
+        "kgcm2": 1.0, "bar": 0.980665, "psi": 14.2233, "kpa": 98.0665,
+        "mpa": 0.0980665, "mbar": 980.665, "inh2o": 393.7008, "mmh2o": 10000.0,
+    }
+    SCALE_FROM_BAR = {
+        "bar": 1.0, "mbar": 1000.0, "kpa": 100.0, "mpa": 0.1,
+        "psi": 14.5038, "kgcm2": 1.019716, "inh2o": 401.463, "mmh2o": 10197.16,
+    }
+    LENGTH_TO_MM = {
+        "mm": 1.0, "millimeter": 1.0, "millimetre": 1.0, "millimeters": 1.0, "millimetres": 1.0,
+        "micron": 0.001, "microns": 0.001, "micrometer": 0.001, "micrometers": 0.001, "micrometre": 0.001,
+        "um": 0.001, "µm": 0.001,
+        "mils": 0.0254, "mil": 0.0254, "mil_pp": 0.0254, "mils_pp": 0.0254, "mil pp": 0.0254, "mils pp": 0.0254,
+    }
+    VEL_AS_LENGTH_TO_MM = {
+        "mm/s": 1.0, "mm/sec": 1.0, "millimetres/second": 1.0, "millimeters/second": 1.0,
+        "millimetres_per_second": 1.0, "millimeters_per_second": 1.0, "mm_per_s": 1.0,
+        "in/s": 25.4, "in/sec": 25.4, "ips": 25.4, "inches/second": 25.4, "inch/second": 25.4,
+        "inches_per_second": 25.4, "inch_per_second": 25.4, "in_per_s": 25.4,
+    }
+    VIB_VEL_TO_MMS = VEL_AS_LENGTH_TO_MM
+    VIB_ACC_TO_G = {
+        "g": 1.0, "g's": 1.0, "gs": 1.0, "g-force": 1.0, "gravity": 1.0,
+        "m/s2": 1 / 9.80665, "m/s^2": 1 / 9.80665, "m/s²": 1 / 9.80665,
+        "m/sec2": 1 / 9.80665, "m/sec^2": 1 / 9.80665,
+        "meters/second^2": 1 / 9.80665, "metres/second^2": 1 / 9.80665,
+        "meters_per_second^2": 1 / 9.80665, "metres_per_second^2": 1 / 9.80665,
+        "mm/s2": 1 / 9806.65, "mm/s^2": 1 / 9806.65, "mm/s²": 1 / 9806.65, "mm_per_s2": 1 / 9806.65,
+    }
+    TEMP_C = {"deg c", "degc", "deg_c", "c", "°c", "celsius"}
+    TEMP_F = {"deg f", "degf", "deg_f", "f", "°f", "fahrenheit"}
+    TEMP_K = {"k", "kelvin"}
+    TEMP_UNITS = TEMP_C | TEMP_F | TEMP_K
+
+    PRESSURE_MAP = {
+        "psig": ("psi", "gauge"), "psi(g)": ("psi", "gauge"), "psi_g": ("psi", "gauge"),
+        "kpag": ("kpa", "gauge"), "kpa(g)": ("kpa", "gauge"), "kilopascal(g)": ("kpa", "gauge"),
+        "kg/cm2(g)": ("kgcm2", "gauge"), "kgcm2(g)": ("kgcm2", "gauge"), "kg/cm2g": ("kgcm2", "gauge"),
+        "barg": ("bar", "gauge"), "bar(g)": ("bar", "gauge"),
+        "psia": ("psi", "abs"), "psi(a)": ("psi", "abs"),
+        "pounds/square_inch_(absolute)": ("psi", "abs"), "pounds/square_inch_absolute": ("psi", "abs"),
+        "pounds_force_per_squareinch_(absolute)": ("psi", "abs"),
+        "kpaa": ("kpa", "abs"), "kpa(a)": ("kpa", "abs"), "kpaabs": ("kpa", "abs"),
+        "kilopascal(a)": ("kpa", "abs"),
+        "kg/cm2(a)": ("kgcm2", "abs"), "kgcm2(a)": ("kgcm2", "abs"),
+        "bar": ("bar", "abs"), "bara": ("bar", "abs"), "bar(a)": ("bar", "abs"),
+        "psi": ("psi", "neutral"), "psid": ("psi", "neutral"), "dltpsi": ("psi", "neutral"),
+        "pounds/square_inch": ("psi", "neutral"), "pounds_force_per_squareinch": ("psi", "neutral"),
+        "pounds_force_per_square_inch": ("psi", "neutral"), "lbf/in²": ("psi", "neutral"), "lbf/in2": ("psi", "neutral"),
+        "kpa": ("kpa", "neutral"), "kpad": ("kpa", "neutral"), "kpa(d)": ("kpa", "neutral"),
+        "kilopascal": ("kpa", "neutral"), "kilopascals": ("kpa", "neutral"),
+        "megapascal": ("mpa", "neutral"), "megapascals": ("mpa", "neutral"), "mpa": ("mpa", "neutral"),
+        "kg/cm2": ("kgcm2", "neutral"), "kgcm2": ("kgcm2", "neutral"), "kg/cm²": ("kgcm2", "neutral"),
+        "mbar": ("mbar", "neutral"), "millibar": ("mbar", "neutral"),
+        "inches_h2o": ("inh2o", "neutral"), "inh2o": ("inh2o", "neutral"), "in_h2o": ("inh2o", "neutral"),
+        "mmh2o": ("mmh2o", "neutral"), "mm_h2o": ("mmh2o", "neutral"),
     }
     DP_UOMS = {"PSID", "DLTPSI", "KPAD", "KPA(D)", "INCHES_H2O", "INH2O", "IN_H2O", "MMH2O", "MM_H2O"}
-    DP_KW = ("_DP", "DP_", "FILTER DP", "FLTR_DP", "FILT_DP", "FLT_AIR", "DIFF", "SCAVENGE", "STR_DP")
+    DP_KEYWORDS = ("_DP", "DP_", "FILTER DP", "FLTR_DP", "FILT_DP", "FLT_AIR", "DIFF", "SCAVENGE", "STR_DP")
 
     @staticmethod
-    def clean_num(v, d=3):
-        if v is None or pd.isna(v): return np.nan
-        r = round(float(v), d)
-        return int(r) if r.is_integer() else r
+    def clean_num(val: Optional[float], decimals: int = 3) -> Union[int, float]:
+        if val is None or pd.isna(val):
+            return np.nan
+        res = round(float(val), decimals)
+        return int(res) if res.is_integer() else res
 
     @staticmethod
-    @lru_cache(2048)
-    def norm(u): return re.sub(r"\s+", " ", str(u).strip().lower())
+    def norm_uom(u: str) -> str:
+        return re.sub(r"\s+", " ", str(u).strip().lower())
 
     @classmethod
-    @lru_cache(2048)
-    def dim(cls, u):
-        u = cls.norm(u)
-        return "disp" if u in cls.LEN_MM else "vel" if u in cls.VEL_MMS else "acc" if u in cls.ACC_G else "temp" if u in (cls.TC|cls.TF|cls.TK) else ("press" if cls.PMAP.get(u, (None,))[0] else u)
+    def is_dp_context(cls, attr: str, sme_attr: str = "", sheet: str = "", uom_str: str = "") -> bool:
+        txt = f"{attr} {sme_attr} {sheet}".upper()
+        return str(uom_str).strip().upper() in cls.DP_UOMS or any(k in txt for k in cls.DP_KEYWORDS) or str(attr).upper().endswith("DP")
 
     @classmethod
-    @lru_cache(8192)
-    def convert(cls, attr, prop, val, src, tgt, sme="", sheet=""):
-        if pd.isna(val): return np.nan
-        s, t, v = cls.norm(src), cls.norm(tgt), float(val)
-        if s == t: return cls.clean_num(v, 3)
-        if s in (cls.TC|cls.TF|cls.TK) and t in (cls.TC|cls.TF|cls.TK):
-            c = v if s in cls.TC else ((v - 32.0)*5/9 if s in cls.TF else v - 273.15)
-            return cls.clean_num(c if t in cls.TC else (c*9/5 + 32.0 if t in cls.TF else c + 273.15), 2)
-        for m1, m2 in [(cls.LEN_MM, cls.LEN_MM), (cls.LEN_MM, cls.VEL_MMS), (cls.VEL_MMS, cls.VEL_MMS), (cls.ACC_G, cls.ACC_G)]:
-            if s in m1 and t in m2: return cls.clean_num(v * m1[s] / m2[t], 3)
-        sf, sm = cls.PMAP.get(s, (None, None))
-        tf, tm = cls.PMAP.get(t, (None, None))
-        if sf and tf:
-            txt = f"{attr} {sme} {sheet}".upper()
-            is_dp = any(str(u).strip().upper() in cls.DP_UOMS for u in (src, tgt)) or any(k in txt for k in cls.DP_KW) or str(attr).upper().endswith("DP")
-            if is_dp:
-                return cls.clean_num((v / cls.S_BAR[sf]) * cls.S_BAR[tf], 1 if tf in ("mbar", "kpa", "inh2o", "mmh2o") else 3)
-            es, et, kg = ("gauge" if sm == "neutral" else sm), ("gauge" if tm == "neutral" else tm), v / cls.S_KG[sf]
-            if es == "gauge" and et == "abs":
-                if tf in ("psi", "kpa"):
-                    f = 14.2233 if tf == "psi" else 98.0665
-                    return cls.clean_num((round(kg*f) if "Threshold" in prop else round(kg*f, 1)) + cls.ATM[tf], 1)
-                if tf == "bar": return cls.clean_num(kg * cls.S_KG["bar"] + cls.ATM["bar"], 3)
-                kg = round(kg, 3) + cls.ATM["kgcm2"]
-            elif es == "abs" and et == "gauge":
-                kg = ((v - cls.ATM["bar"]) / cls.S_KG["bar"]) if sf == "bar" else (round(kg, 3) - cls.ATM["kgcm2"])
-            if tf == "kgcm2": return cls.clean_num(kg, 3)
-            if tf == "bar": return cls.clean_num(kg * cls.S_KG["bar"], 3)
-            if tf == "mpa": return cls.clean_num(kg * cls.S_KG["mpa"], 4)
-            if tf in ("psi", "kpa"):
-                f = 14.2233 if tf == "psi" else 98.0665
-                return cls.clean_num(round(kg*f) if et == "gauge" else round(kg*f, 1), 0 if et == "gauge" else 1)
-            if tf in ("mbar", "inh2o", "mmh2o"): return cls.clean_num(kg * cls.S_KG[tf], 1)
-        raise ValueError(f"Incompatible conversion: '{src}' -> '{tgt}'")
+    def parse_pressure_uom(cls, u: str) -> Tuple[Optional[str], Optional[str]]:
+        return cls.PRESSURE_MAP.get(cls.norm_uom(u), (None, None))
+
+    @classmethod
+    def get_uom_dim(cls, u: str) -> str:
+        u_clean = cls.norm_uom(u)
+        if u_clean in cls.LENGTH_TO_MM:
+            return "disp"
+        if u_clean in cls.VIB_VEL_TO_MMS:
+            return "vel"
+        if u_clean in cls.VIB_ACC_TO_G:
+            return "acc"
+        if u_clean in cls.TEMP_UNITS:
+            return "temp"
+        return "press" if cls.parse_pressure_uom(u_clean)[0] else u_clean
+
+    @classmethod
+    def convert(cls, attr: str, prop: str, val: float, src_uom: str, tgt_uom: str, sme_attr: str = "", sheet: str = "") -> Union[int, float]:
+        if pd.isna(val):
+            return np.nan
+        s, t = cls.norm_uom(src_uom), cls.norm_uom(tgt_uom)
+        if s == t:
+            return cls.clean_num(val, 3)
+
+        if s in cls.TEMP_UNITS and t in cls.TEMP_UNITS:
+            c = float(val) if s in cls.TEMP_C else ((float(val) - 32.0) * 5.0 / 9.0 if s in cls.TEMP_F else float(val) - 273.15)
+            return cls.clean_num(c if t in cls.TEMP_C else (c * 9.0 / 5.0 + 32.0 if t in cls.TEMP_F else c + 273.15), 2)
+
+        if s in cls.LENGTH_TO_MM and t in cls.LENGTH_TO_MM:
+            return cls.clean_num(float(val) * cls.LENGTH_TO_MM[s] / cls.LENGTH_TO_MM[t], 3)
+        if s in cls.LENGTH_TO_MM and t in cls.VEL_AS_LENGTH_TO_MM:
+            return cls.clean_num(float(val) * cls.LENGTH_TO_MM[s] / cls.VEL_AS_LENGTH_TO_MM[t], 3)
+        if s in cls.VIB_VEL_TO_MMS and t in cls.VIB_VEL_TO_MMS:
+            return cls.clean_num(float(val) * cls.VIB_VEL_TO_MMS[s] / cls.VIB_VEL_TO_MMS[t], 3)
+        if s in cls.VIB_ACC_TO_G and t in cls.VIB_ACC_TO_G:
+            return cls.clean_num(float(val) * cls.VIB_ACC_TO_G[s] / cls.VIB_ACC_TO_G[t], 3)
+
+        s_fam, s_mode = cls.parse_pressure_uom(s)
+        t_fam, t_mode = cls.parse_pressure_uom(t)
+        if s_fam and t_fam:
+            if cls.is_dp_context(attr, sme_attr, sheet, src_uom) or cls.is_dp_context(attr, sme_attr, sheet, tgt_uom):
+                res = (float(val) / cls.SCALE_FROM_BAR[s_fam]) * cls.SCALE_FROM_BAR[t_fam]
+                return cls.clean_num(res, 1 if t_fam in ("mbar", "kpa", "inh2o", "mmh2o") else 3)
+
+            eff_s = "gauge" if s_mode == "neutral" else s_mode
+            eff_t = "gauge" if t_mode == "neutral" else t_mode
+            kg_src = float(val) / cls.SCALE_FROM_KGCM2[s_fam]
+
+            if eff_s == "gauge" and eff_t == "abs":
+                if t_fam == "psi":
+                    base = round(kg_src * 14.2233) if "Threshold" in prop else round(kg_src * 14.2233, 1)
+                    return cls.clean_num(base + cls.ATM_OFFSET["psi"], 1)
+                if t_fam == "kpa":
+                    base = round(kg_src * 98.0665) if "Threshold" in prop else round(kg_src * 98.0665, 1)
+                    return cls.clean_num(base + cls.ATM_OFFSET["kpa"], 1)
+                if t_fam == "bar":
+                    return cls.clean_num(kg_src * cls.SCALE_FROM_KGCM2["bar"] + cls.ATM_OFFSET["bar"], 3)
+                kg_tgt = round(kg_src, 3) + cls.ATM_OFFSET["kgcm2"]
+            elif eff_s == "abs" and eff_t == "gauge":
+                kg_tgt = ((float(val) - cls.ATM_OFFSET["bar"]) / cls.SCALE_FROM_KGCM2["bar"]) if s_fam == "bar" else (round(kg_src, 3) - cls.ATM_OFFSET["kgcm2"])
+            else:
+                kg_tgt = kg_src
+
+            if t_fam == "kgcm2":
+                return cls.clean_num(kg_tgt, 3)
+            if t_fam == "bar":
+                return cls.clean_num(kg_tgt * cls.SCALE_FROM_KGCM2["bar"], 3)
+            if t_fam == "mpa":
+                return cls.clean_num(kg_tgt * cls.SCALE_FROM_KGCM2["mpa"], 4)
+            if t_fam == "psi":
+                r = round(kg_tgt * 14.2233) if eff_t == "gauge" else round(kg_tgt * 14.2233, 1)
+                return cls.clean_num(r, 0 if eff_t == "gauge" else 1)
+            if t_fam == "kpa":
+                r = round(kg_tgt * 98.0665) if eff_t == "gauge" else round(kg_tgt * 98.0665, 1)
+                return cls.clean_num(r, 0 if eff_t == "gauge" else 1)
+            if t_fam in ("mbar", "inh2o", "mmh2o"):
+                return cls.clean_num(kg_tgt * cls.SCALE_FROM_KGCM2[t_fam], 1)
+
+        raise ValueError(f"Incompatible conversion: '{src_uom}' -> '{tgt_uom}'")
+
 
 class SMETagMaster:
     LIMIT_COLS = ["RangeLow", "ThresholdLowLimit", "ThresholdHighLimit", "RangeHigh"]
-    ABBR = {"HDR":"HEADER","PRESS":"PRESS","TEMP":"TEMP","LVL":"LEVEL","FLTR":"FILTER","FILT":"FILTER","FLT":"FILTER","INL":"INLET","DISCH":"DISCHARGE","BRG":"BEARING","VIB":"VIBRATION","AX":"AXIAL","POS":"POSITION","SEC":"SECONDARY","PRI":"PRIMARY","WND":"WINDING","RUNDOWN":"RUNDOWN","RUN":"RUN","DOWN":"DOWN","SLO":"LO","GB":"GEAR","GT":"GAS","TB":"THRUST","JB":"RADIAL","RB":"RADIAL","HSS":"GEAR","LSS":"GEAR"}
+    ABBREV_MAP = {
+        "HDR": "HEADER", "PRESS": "PRESS", "TEMP": "TEMP", "LVL": "LEVEL",
+        "FLTR": "FILTER", "FILT": "FILTER", "FLT": "FILTER", "INL": "INLET",
+        "DISCH": "DISCHARGE", "BRG": "BEARING", "VIB": "VIBRATION", "AX": "AXIAL",
+        "POS": "POSITION", "SEC": "SECONDARY", "PRI": "PRIMARY", "WND": "WINDING",
+        "RUNDOWN": "RUNDOWN", "RUN": "RUN", "DOWN": "DOWN", "SLO": "LO",
+        "GB": "GEAR", "GT": "GAS", "TB": "THRUST", "JB": "RADIAL", "RB": "RADIAL",
+        "HSS": "GEAR", "LSS": "GEAR",
+    }
 
-    def __init__(self, path, sme_name="SME"):
-        sheets = pd.read_excel(path, sheet_name=None)
-        non_sme, self.lookup = [], {}
-        for k, df in sheets.items():
-            if k.strip() == sme_name: continue
-            t = df.copy(); t.columns = t.columns.str.strip(); t["source_sheet"] = k.strip()
-            if "AttributeName" in t.columns: t["AttributeName"] = t["AttributeName"].astype(str).str.strip()
-            non_sme.append(t)
+    def __init__(self, std_path: Union[str, Path], sme_sheet_name: str = "SME"):
+        self.sheets = pd.read_excel(std_path, sheet_name=None)
+        self.sme_sheet_name = sme_sheet_name
+        self.sme_df: pd.DataFrame = pd.DataFrame()
+        self.tag_lookup: Dict[Tuple[str, str], List[dict]] = {}
+        self._load()
+
+    @classmethod
+    def normalize_tokens(cls, text: str) -> set:
+        cleaned = re.sub(r"\d+$", "", str(text).upper().strip())
+        return {cls.ABBREV_MAP.get(t, t) for t in re.split(r"[^A-Z0-9]+", cleaned) if t}
+
+    def _load(self) -> None:
+        non_sme = []
+        for name, df in self.sheets.items():
+            if name.strip() == self.sme_sheet_name:
+                continue
+            temp = df.copy()
+            temp.columns = temp.columns.str.strip()
+            if "AttributeName" in temp.columns:
+                temp["AttributeName"] = temp["AttributeName"].astype(str).str.strip()
+            temp["source_sheet"] = name.strip()
+            non_sme.append(temp)
         self.sme_df = pd.concat(non_sme, ignore_index=True) if non_sme else pd.DataFrame()
-        sme = sheets[sme_name].copy(); sme.columns = sme.columns.str.strip()
-        for c in ["Sub System", "SheetName", "Attribute", "UOM"]: sme[c] = sme[c].astype(str).str.strip()
-        m = sme.melt(["Sub System", "SheetName", "Attribute", "UOM"], [c for c in self.LIMIT_COLS if c in sme.columns], "Property", "Value").dropna(subset=["Value"])
-        m["Value"] = pd.to_numeric(m["Value"], errors="coerce"); m = m.dropna(subset=["Value"])
-        sl, meta = {}, {}
-        for r in m.itertuples(index=False):
-            sl.setdefault((r.SheetName, r._0, r.Attribute, r.Property), []).append((r.UOM, r.Value))
-            meta.setdefault(r.SheetName, set()).add((r._0, r.Attribute))
-        tok = lambda s: {self.ABBR.get(x, x) for x in re.split(r"[^A-Z0-9]+", re.sub(r"\d+$", "", str(s).upper().strip())) if x}
-        for tab, df in sheets.items():
-            tab = tab.strip(); df.columns = df.columns.str.strip()
-            if tab == sme_name or tab not in meta or "AttributeName" not in df.columns: continue
-            pairs = list(meta[tab])
-            for tag in df["AttributeName"].dropna().astype(str).str.strip().unique():
-                if len(pairs) == 1: matched = pairs
-                else:
-                    tt = tok(tag)
-                    sc = [(len(tt & tok(a)) + (2 if "RUNDOWN" in tt and "RUNDOWN" in tok(a) else (-2 if "RUNDOWN" in tok(a) else 0)), s, a) for s, a in pairs]
-                    mx = max(x[0] for x in sc)
-                    matched = [(s, a) for ov, s, a in sc if ov == mx and ov > 0]
-                for sub, attr in matched:
-                    for p in self.LIMIT_COLS:
-                        for uom, val in sl.get((tab, sub, attr, p), []):
-                            self.lookup.setdefault((tag, p), []).append({"uom": uom, "val": val, "sheet": tab, "attr": attr})
 
-def run_pipeline(master, dc_src, comb_src, u_col="Unit", a_col="Attribute Name (Read-only)"):
-    dc = pd.read_excel(dc_src, usecols=[a_col, "Asset Name (Read-only)", "Read Data Source", "Tag Name", u_col])
-    dc = dc[dc["Read Data Source"] == "Data Concentrator"].copy()
-    xom = pd.read_excel(comb_src)
-    for d, c in [(xom, "TagName"), (dc, "Tag Name"), (dc, a_col), (xom, a_col)]:
-        if c in d.columns: d.loc[d[c].notna(), c] = d.loc[d[c].notna(), c].astype(str).str.strip()
-    df = xom.merge(dc, left_on="TagName", right_on="Tag Name", how="outer")
-    for fn in [lambda d: d, lambda d: d.merge(master.sme_df, left_on=a_col, right_on="AttributeName", how="outer")]:
-        df = fn(df)
-        ux, uy = f"{u_col}_x", f"{u_col}_y"
-        if ux in df.columns or uy in df.columns:
-            base = df[u_col] if u_col in df.columns else pd.Series(np.nan, index=df.index)
-            df[u_col] = base.combine_first(df.get(ux, base)).combine_first(df.get(uy, base))
-    if "AttributeName" in df.columns: df[a_col] = df[a_col].fillna(df["AttributeName"])
-    attrs = df[a_col].fillna("").astype(str).str.strip().tolist()
-    uoms = df[u_col].fillna("").astype(str).str.strip().tolist() if u_col in df.columns else [""]*len(df)
-    sheets = df["source_sheet"].fillna("").astype(str).str.strip().tolist() if "source_sheet" in df.columns else [""]*len(df)
-    res = []
-    for attr, tgt, sh in zip(attrs, uoms, sheets):
-        out = [np.nan, np.nan, np.nan, np.nan, ""]
-        if not attr or not tgt or tgt.lower() in ("nan", "none", ""):
-            out[4] = "Missing Attribute or Unit"; res.append(out); continue
-        td, notes = UnitConverter.dim(tgt), []
-        for i, prop in enumerate(SMETagMaster.LIMIT_COLS):
-            cands = master.lookup.get((attr, prop))
-            if not cands: continue
-            sm = [c for c in cands if c["sheet"] == sh] or cands
-            ch = next((c for c in sm if UnitConverter.dim(c["uom"]) == td), sm[0])
-            try: out[i] = UnitConverter.convert(attr, prop, ch["val"], ch["uom"], tgt, ch["attr"], ch["sheet"])
-            except ValueError: out[i] = UnitConverter.clean_num(ch["val"], 3); notes.append(f"Raw SME ({ch['uom']}) used")
-        out[4] = "; ".join(dict.fromkeys(notes)) if notes else "OK"
-        res.append(out)
-    df[[*SMETagMaster.LIMIT_COLS, "Limit_Status"]] = pd.DataFrame(res, index=df.index)
-    return df
+        sme = self.sheets[self.sme_sheet_name].copy()
+        sme.columns = sme.columns.str.strip()
+        for col in ["Sub System", "SheetName", "Attribute", "UOM"]:
+            sme[col] = sme[col].astype(str).str.strip()
+
+        melted = sme.melt(
+            id_vars=["Sub System", "SheetName", "Attribute", "UOM"],
+            value_vars=[c for c in self.LIMIT_COLS if c in sme.columns],
+            var_name="Property", value_name="Value",
+        ).dropna(subset=["Value"])
+        melted["Value"] = pd.to_numeric(melted["Value"], errors="coerce")
+        melted = melted.dropna(subset=["Value"])
+
+        sme_lookup, sheet_meta = {}, {}
+        for _, r in melted.iterrows():
+            sme_lookup.setdefault((r["SheetName"], r["Sub System"], r["Attribute"], r["Property"]), []).append((r["UOM"], r["Value"]))
+            sheet_meta.setdefault(r["SheetName"], set()).add((r["Sub System"], r["Attribute"]))
+
+        for tab, df in self.sheets.items():
+            tab = tab.strip()
+            if tab == self.sme_sheet_name or tab not in sheet_meta:
+                continue
+            df = df.copy()
+            df.columns = df.columns.str.strip()
+            if "AttributeName" not in df.columns:
+                continue
+            pairs = list(sheet_meta[tab])
+            for tag in df["AttributeName"].dropna().astype(str).str.strip().unique():
+                if len(pairs) == 1:
+                    matched = pairs
+                else:
+                    t_tok = self.normalize_tokens(tag)
+                    scored = [(len(t_tok & self.normalize_tokens(a)) + (2 if "RUNDOWN" in t_tok and "RUNDOWN" in self.normalize_tokens(a) else (-2 if "RUNDOWN" in self.normalize_tokens(a) else 0)), s, a) for s, a in pairs]
+                    mx = max(x[0] for x in scored)
+                    matched = [(s, a) for ov, s, a in scored if ov == mx and ov > 0]
+                for sub, attr in matched:
+                    for prop in self.LIMIT_COLS:
+                        for uom, val in sme_lookup.get((tab, sub, attr, prop), []):
+                            self.tag_lookup.setdefault((tag, prop), []).append({"uom": uom, "val": val, "sheet": tab, "sub": sub, "attr": attr})
+
+
+class LimitPipeline:
+    def __init__(self, master: SMETagMaster, unit_col: str = "Unit", attr_col: str = "Attribute Name (Read-only)", fallback_raw: bool = True):
+        self.master = master
+        self.unit_col = unit_col
+        self.attr_col = attr_col
+        self.fallback_raw = fallback_raw
+
+    @staticmethod
+    def _clean_key_col(df: pd.DataFrame, col: str) -> None:
+        if col in df.columns:
+            mask = df[col].notna()
+            df.loc[mask, col] = df.loc[mask, col].astype(str).str.strip()
+
+    def _coalesce_units(self, df: pd.DataFrame) -> None:
+        u_x, u_y = f"{self.unit_col}_x", f"{self.unit_col}_y"
+        if u_x in df.columns and u_y in df.columns:
+            base = df[self.unit_col] if self.unit_col in df.columns else pd.Series(np.nan, index=df.index)
+            df[self.unit_col] = base.combine_first(df[u_x]).combine_first(df[u_y])
+        elif u_x in df.columns and self.unit_col not in df.columns:
+            df[self.unit_col] = df[u_x]
+        elif u_y in df.columns and self.unit_col not in df.columns:
+            df[self.unit_col] = df[u_y]
+
+    def _compute_row(self, row: pd.Series) -> pd.Series:
+        attr = str(row.get(self.attr_col, "")).strip()
+        tgt_uom = str(row.get(self.unit_col, "")).strip()
+        row_sheet = str(row.get("source_sheet", "")).strip()
+        tgt_dim = UnitConverter.get_uom_dim(tgt_uom)
+
+        out = {col: row.get(col, np.nan) for col in SMETagMaster.LIMIT_COLS}
+        out["Limit_Status"] = ""
+
+        if not attr or not tgt_uom or tgt_uom.lower() in ("nan", "none", ""):
+            out["Limit_Status"] = "Missing Attribute or Unit"
+            return pd.Series(out)
+
+        notes = []
+        for prop in SMETagMaster.LIMIT_COLS:
+            candidates = self.master.tag_lookup.get((attr, prop), [])
+            if not candidates:
+                continue
+            sheet_matches = [c for c in candidates if c["sheet"] == row_sheet] or candidates
+            chosen = next((c for c in sheet_matches if UnitConverter.get_uom_dim(c["uom"]) == tgt_dim), sheet_matches[0])
+            try:
+                out[prop] = UnitConverter.convert(attr, prop, chosen["val"], chosen["uom"], tgt_uom, chosen["attr"], chosen["sheet"])
+            except ValueError:
+                if self.fallback_raw:
+                    out[prop] = UnitConverter.clean_num(chosen["val"], 3)
+                    notes.append(f"Raw SME ({chosen['uom']}) used")
+
+        out["Limit_Status"] = "; ".join(dict.fromkeys(notes)) if notes else "OK"
+        return pd.Series(out)
+
+    def run(self, dc_source, combine_source) -> pd.DataFrame:
+        dc_tag = pd.read_excel(dc_source)
+        keep_cols = ["Attribute Name (Read-only)", "Asset Name (Read-only)", "Read Data Source", "Tag Name", "Unit"]
+        dc_tag = dc_tag[keep_cols].copy()
+        dc_tag = dc_tag[dc_tag["Read Data Source"] == "Data Concentrator"].copy()
+        xom_tag = pd.read_excel(combine_source)
+        
+        for df, col in [(xom_tag, "TagName"), (dc_tag, "Tag Name"), (dc_tag, self.attr_col), (xom_tag, self.attr_col)]:
+            self._clean_key_col(df, col)
+
+        df = xom_tag.merge(dc_tag, left_on="TagName", right_on="Tag Name", how="outer")
+        self._coalesce_units(df)
+        df = df.merge(self.master.sme_df, left_on=self.attr_col, right_on="AttributeName", how="outer")
+        self._coalesce_units(df)
+
+        if "AttributeName" in df.columns:
+            df[self.attr_col] = df[self.attr_col].fillna(df["AttributeName"])
+        for col in SMETagMaster.LIMIT_COLS:
+            if col not in df.columns:
+                df[col] = np.nan
+
+        df[[*SMETagMaster.LIMIT_COLS, "Limit_Status"]] = df.apply(self._compute_row, axis=1)
+        return df
+
 
 @st.cache_resource
-def get_master(): return SMETagMaster(Path(__file__).parent / "TH_Ranges_StandatdAttUom.xlsx")
+def get_master() -> SMETagMaster:
+    return SMETagMaster(Path(__file__).parent / "TH_Ranges_StandatdAttUom.xlsx")
+
 
 st.set_page_config(page_title="Combine Threshold Generator", layout="wide")
 st.title("Combine Threshold Generator")
+
 c1, c2 = st.columns(2)
-dc_up, comb_up = c1.file_uploader("Upload DC Tags Excel", type=["xlsx"]), c2.file_uploader("Upload Combined EMPS Output Excel", type=["xlsx"])
+dc_up = c1.file_uploader("Upload DC Tags Excel", type=["xlsx"])
+comb_up = c2.file_uploader("Upload Combined EMPS Output Excel", type=["xlsx"])
+
 if dc_up and comb_up and st.button("Generate Limits", type="primary"):
     with st.spinner("Merging files and converting SME limits..."):
-        out_df = run_pipeline(get_master(), dc_up, comb_up)
-        out_df.drop(columns=["AttributeName", "Read Data Source"], errors="ignore", inplace=True)
-        buf = io.BytesIO(); out_df.to_excel(buf, index=False)
+        out_df = LimitPipeline(get_master()).run(dc_up, comb_up)
+        buf = io.BytesIO()
+        out_df.drop(columns=["AttributeName", "Read Data Source"],inplace=True)
+        out_df.to_excel(buf, index=False)
         st.success(f"Done! {len(out_df):,} rows generated.")
         st.dataframe(out_df[["TagName", "Attribute Name (Read-only)", "Unit", *SMETagMaster.LIMIT_COLS, "Limit_Status"]])
-        st.download_button("Download Updated Excel", buf.getvalue(), f"Updated_{comb_up.name}", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.download_button(
+            "Download Updated Excel",
+            data=buf.getvalue(),
+            file_name=f"Updated_{comb_up.name}",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
