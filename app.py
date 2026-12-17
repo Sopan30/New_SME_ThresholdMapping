@@ -300,7 +300,7 @@ class LimitPipeline:
 
     def run(self, dc_source, combine_source) -> pd.DataFrame:
         dc_tag = pd.read_excel(dc_source)
-        keep_cols = ["Attribute Name (Read-only)", "Asset Name (Read-only)", "Read Data Source", "Read Tag Name", "Unit"]
+        keep_cols = ["Attribute Name (Read-only)", "Asset Name (Read-only)", "Read Data Source", "Tag Name", "Unit"]
         dc_tag = dc_tag[keep_cols].copy()
         dc_tag = dc_tag[dc_tag["Read Data Source"] == "Data Concentrator"].copy()
         xom_tag = pd.read_excel(combine_source)
