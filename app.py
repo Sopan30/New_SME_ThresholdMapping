@@ -339,6 +339,7 @@ if dc_up and comb_up and st.button("Generate Limits", type="primary"):
     with st.spinner("Merging files and converting SME limits..."):
         out_df = LimitPipeline(get_master()).run(dc_up, comb_up)
         buf = io.BytesIO()
+        out_df.drop(columns=["AttributeName", "Read Data Source"],inplace=True)
         out_df.to_excel(buf, index=False)
         st.success(f"Done! {len(out_df):,} rows generated.")
         st.dataframe(out_df[["TagName", "Attribute Name (Read-only)", "Unit", *SMETagMaster.LIMIT_COLS, "Limit_Status"]])
