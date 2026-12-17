@@ -206,7 +206,7 @@ class SMETagMaster:
 
         sme = self.sheets[self.sme_sheet_name].copy()
         sme.columns = sme.columns.str.strip()
-        for col in ["Sub System", "SheetName", "Attribute", "UOM"]:
+        for col in ["SheetName", "Attribute", "UOM"]:
             sme[col] = sme[col].astype(str).str.strip()
 
         melted = sme.melt(
